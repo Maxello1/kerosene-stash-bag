@@ -1,0 +1,5 @@
+/build/
+*.asi
+*.exp
+*.lib
+*.obj
