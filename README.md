@@ -4,7 +4,7 @@ A story-mode add-on for [Kerosene](https://github.com/ACDevkit/Kerosene). It add
 
 ## Download and install
 
-[Download Stash Bag v0.2.0](https://github.com/Maxello1/kerosene-stash-bag/releases/download/v0.2.0/StashBag-v0.2.0.zip)
+[Download Stash Bag v0.2.0](https://raw.githubusercontent.com/Maxello1/kerosene-stash-bag/main/downloads/StashBag-v0.2.0.zip)
 
 1. Close the game and extract the ZIP.
 2. Copy the included `mods` folder into the folder that already contains your `mods` folder. You can also drop `StashBag.asi` directly beside `Kerosene.asi`. Replace the existing `StashBag.asi` if you're updating.

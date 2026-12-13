@@ -19,4 +19,4 @@ enable Experimental Options in Kerosene.
 
 To uninstall, close the game and remove StashBag.asi from the mods folder.
 
-Source and releases: https://github.com/Maxello1/kerosene-stash-bag
+Source and download: https://github.com/Maxello1/kerosene-stash-bag
