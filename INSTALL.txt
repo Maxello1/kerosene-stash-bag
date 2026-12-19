@@ -1,21 +1,21 @@
-Stash Bag for Kerosene v0.2.0
+Stash Bag for Kerosene v0.2.1
 
 Requires Kerosene with ViceHook and Xbox game build 1.0.2.1 in story mode.
-Verified on LarpCity 1.3.1 with Kerosene 0.11.0-alpha and 0.11.1-alpha.
-Kerosene downloads: https://github.com/ACDevkit/Kerosene/releases
+Built with Kerosene 0.13.5-alpha and ViceHook 0.15.0. Requires add-on API 1.1 or later.
+https://github.com/ACDevkit/Kerosene/releases
 
 Install
 
-1. Close the game and extract the ZIP.
-2. Drop the included mods folder into the folder that already contains your
-   mods folder. You can also copy mods\StashBag.asi directly beside
-   Kerosene.asi. Replace the old StashBag.asi if you're updating.
-3. Start the game and open Addons > Stash Bag in Kerosene. On LarpCity,
-   F4 opens Kerosene by default.
+1. Close the game and extract StashBag-v0.2.1.zip.
+2. Drag the included mods folder into your VODKA or Larp folder.
+   You should see StashBag.asi beside Kerosene.asi in the same mods folder.
+   Replace the previous StashBag.asi if asked. Keep only one copy.
+3. Start the game, open Kerosene (F4 by default) and go to Addons > Stash Bag.
 
-Equip a stash bag that already contains loot. The menu lets you inspect the
-bag or add 1, 10, 50, 100, or 1,000 loot units. If an add action is locked,
-enable Experimental Options in Kerosene.
+Equip a bag containing marked bills, jewelry or drugs. Inspect Equipped Bag
+counts all units. Add 1 Loot, for example, adds one unit of an existing type.
+For a mixed bag, only the type with the lowest item ID gets the increase.
+If an add action is locked, enable Experimental Options in Kerosene.
 
 To uninstall, close the game and remove StashBag.asi from the mods folder.
 
