@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
+#include <map>
 
 namespace {
 
@@ -25,7 +26,6 @@ constexpr uint32_t kCarriedBags = 0xADD53A2D;
 constexpr uint32_t kCarriedBagsSlot = 0x5E21B84F;
 constexpr uint32_t kBagSlot = 0x2A0DE6F6;
 constexpr uint32_t kLootSlot = 0xE2F17C38;
-constexpr std::array<uint32_t, 3> kLootItems = {0x961EDE90, 0xC7E59BAC, 0xF0C21B48};
 constexpr int32_t kMaxAddition = 1000;
 
 struct AddOption {
@@ -66,7 +66,13 @@ static_assert(offsetof(Item, quantity) == 0x30 && offsetof(Item, children) == 0x
 struct Bag {
     int inventory{-1};
     Guid guid;
-    std::array<int64_t, kLootItems.size()> quantities{};
+    // The game can split a type across children or enumerate them in a different order.
+    std::map<uint32_t, int64_t> quantities;
+
+    uint32_t targetItem() const {
+        // A stable order also preserves the original priority for jewelry-only bags.
+        return quantities.empty() ? 0 : quantities.begin()->first;
+    }
 };
 
 const KeroseneApiV1* g_api = nullptr;
@@ -76,20 +82,18 @@ bool g_writesStopped = false;
 
 const char* readContents(Bag& bag, const Item& container) {
     bag.guid = container.guid;
-    bag.quantities = {};
+    bag.quantities.clear();
     if (container.children > 64) return "Unexpected stash bag layout";
 
     for (unsigned index = 0; index < container.children; ++index) {
         Item loot{};
         if (!vh::invoke<bool>(kGetChild, bag.inventory, &bag.guid, index, &loot)
             || !loot.guid.valid() || !(loot.parent == bag.guid) || loot.slot != kLootSlot
-            || loot.expired || loot.children || loot.quantity <= 0 || loot.quantity > 1'000'000) {
+            || !loot.type || loot.type == UINT32_MAX || loot.expired || loot.children
+            || loot.quantity <= 0 || loot.quantity > 1'000'000) {
             return "Unexpected stash bag contents";
         }
-        size_t kind = 0;
-        while (kind < kLootItems.size() && kLootItems[kind] != loot.type) ++kind;
-        if (kind == kLootItems.size()) return "The bag contains an unsupported loot type";
-        bag.quantities[kind] += loot.quantity;
+        bag.quantities[loot.type] += loot.quantity;
     }
     return nullptr;
 }
@@ -156,7 +160,7 @@ static_assert(offsetof(AddRequestFields, additionalData) == 0x40);
 enum class SubmitResult { Queued, Refused, Unavailable, Fault };
 
 SubmitResult submitLoot(const Bag& bag, uint32_t item, int32_t quantity) {
-    if (quantity < 1 || quantity > kMaxAddition) return SubmitResult::Refused;
+    if (!item || item != bag.targetItem() || quantity < 1 || quantity > kMaxAddition) return SubmitResult::Refused;
 
     constexpr uintptr_t kManager = 0x0A922BD8;
     constexpr uintptr_t kNone = 0x0AB3CD80;
@@ -247,7 +251,8 @@ void inspect(void*) {
         status(error);
     } else {
         char message[sizeof g_status];
-        const auto total = bag.quantities[0] + bag.quantities[1] + bag.quantities[2];
+        int64_t total = 0;
+        for (const auto& stack : bag.quantities) total += stack.second;
         std::snprintf(message, sizeof message, "Equipped bag: %lld units of loot", static_cast<long long>(total));
         status(message);
     }
@@ -255,22 +260,26 @@ void inspect(void*) {
 }
 
 // Return the verified increase, or -1 if the bag or an unrelated stack changed.
-int64_t countAdded(const Bag& before, const Bag& after, size_t kind, int32_t requested) {
-    if (after.inventory != before.inventory || !(after.guid == before.guid)) return -1;
+int64_t countAdded(const Bag& before, const Bag& after, uint32_t item, int32_t requested) {
+    if (after.inventory != before.inventory || !(after.guid == before.guid)
+        || after.quantities.size() != before.quantities.size()) return -1;
 
-    auto otherStacks = after.quantities;
-    const auto added = otherStacks[kind] - before.quantities[kind];
-    otherStacks[kind] = before.quantities[kind];
-    if (added < 0 || added > requested || otherStacks != before.quantities) return -1;
-    return added;
+    int64_t added = -1;
+    for (const auto& [type, quantity] : before.quantities) {
+        const auto found = after.quantities.find(type);
+        if (found == after.quantities.end()) return -1;
+        if (type == item) added = found->second - quantity;
+        else if (found->second != quantity) return -1;
+    }
+    return added >= 0 && added <= requested ? added : -1;
 }
 
-void verifyAddition(const Bag& before, size_t kind, int32_t requested) {
+void verifyAddition(const Bag& before, uint32_t item, int32_t requested) {
     int64_t confirmed = 0;
     for (int frame = 0; frame < 90; ++frame) {
         WAIT(0);
         Bag after{};
-        const auto added = readBag(after) ? -1 : countAdded(before, after, kind, requested);
+        const auto added = readBag(after) ? -1 : countAdded(before, after, item, requested);
         if (added < confirmed) {
             confirmed = 0;
             break;
@@ -304,17 +313,16 @@ void addLoot(void* user) {
         g_pending = false;
         return;
     }
-    size_t kind = 0;
-    while (kind < kLootItems.size() && before.quantities[kind] == 0) ++kind;
-    if (kind == kLootItems.size()) {
+    const uint32_t item = before.targetItem();
+    if (!item) {
         status("Collect loot in this bag first");
         g_pending = false;
         return;
     }
 
-    const auto result = submitLoot(before, kLootItems[kind], quantity);
+    const auto result = submitLoot(before, item, quantity);
     if (result == SubmitResult::Queued) {
-        verifyAddition(before, kind, quantity);
+        verifyAddition(before, item, quantity);
     } else if (result == SubmitResult::Fault) {
         g_writesStopped = true;
         status("The game reported an error. Adding loot is disabled until reload.");

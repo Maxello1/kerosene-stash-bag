@@ -2,19 +2,36 @@
 #include "stash_bag.cpp"
 
 #include <cassert>
+#include <vector>
 
 namespace {
 
 constexpr int kInventory = -1073741821;
+// Kerosene 0.13.5 data/items.txt. These are fixtures, not a runtime whitelist.
+constexpr uint32_t kMarkedBills[] = {0x0E75D177, 0x20B875FC, 0x38AA25DF, 0x4D394EFD, 0xFAEF2A6A};
+constexpr uint32_t kJewelry[] = {0x961EDE90, 0xC7E59BAC, 0xF0C21B48};
+constexpr uint32_t kCocaine = 0xE60D02F5;
+constexpr uint32_t kWeed = 0xBEFB879F;
+constexpr uint32_t kDrugs[] = {kCocaine, kWeed, 0xC4068DE5, 0xD298FD10, 0x8F9D8CFA};
+constexpr std::array<int32_t, 5> kAmounts{1, 10, 50, 100, 1000};
 
 Guid id(uint32_t value) { return {{0, 0x80000000, value, 0x100}}; }
+
+struct Loot {
+    uint32_t type;
+    int64_t quantity;
+    uint32_t slot{kLootSlot};
+    uint32_t children{};
+    bool expired{};
+};
 
 struct Fixture {
     uint32_t version{kGameBuild};
     uint32_t character{kJason};
     uint32_t carried{1};
-    uint32_t lootType{kLootItems[0]};
+    std::vector<Loot> loot{{kJewelry[0], 22}};
     bool wrongLootParent{};
+    int waits{};
     uint32_t requestedCharacterSlot{};
     uint64_t native{};
     uint64_t args[5]{};
@@ -55,7 +72,7 @@ KeroItem registerAction(void*, KeroMenu, const char* label, const char*, KeroAct
 
 VH_API uint32_t getGameVersion() { return g_fixture.version; }
 VH_API void* getGameBase() { return nullptr; }
-VH_API void scriptWait(DWORD) { assert(false); }
+VH_API void scriptWait(DWORD ms) { assert(ms == 0); ++g_fixture.waits; }
 VH_API BOOL nativeExists(uint64_t) { return TRUE; }
 VH_API void nativeInit(uint64_t native) {
     g_fixture.native = native;
@@ -101,13 +118,17 @@ VH_API uint64_t* nativeCall() {
             fixture.ret[0] = 1;
             break;
         case kGetChild:
-            assert(fixture.args[2] == 0);
             if (ref<Guid>(1) == id(lead + 1)) {
-                setItem(ref<Item>(3), id(lead + 2), 0x970D49AE, id(lead + 1), kBagSlot, 1, 1);
+                assert(fixture.args[2] == 0);
+                setItem(ref<Item>(3), id(lead + 2), 0x970D49AE, id(lead + 1), kBagSlot, 1,
+                        static_cast<uint32_t>(fixture.loot.size()));
             } else {
                 assert(ref<Guid>(1) == id(lead + 2));
+                const auto index = static_cast<uint32_t>(fixture.args[2]);
+                const auto& loot = fixture.loot.at(index);
                 const Guid parent = fixture.wrongLootParent ? id(900) : id(lead + 2);
-                setItem(ref<Item>(3), id(lead + 3), fixture.lootType, parent, kLootSlot, 22, 0);
+                setItem(ref<Item>(3), id(lead + 3 + index), loot.type, parent, loot.slot, loot.quantity, loot.children);
+                ref<Item>(3).expired = loot.expired;
             }
             fixture.ret[0] = 1;
             break;
@@ -116,30 +137,70 @@ VH_API uint64_t* nativeCall() {
     return fixture.ret;
 }
 
+void checkSingleType(uint32_t type) {
+    g_fixture.loot = {{type, 22}};
+    Bag before{};
+    assert(readBag(before) == nullptr && before.targetItem() == type);
+    assert(before.quantities.at(type) == 22);
+    assert(countAdded(before, before, type, 1) == 0);
+    for (const int32_t amount : kAmounts) {
+        assert(submitLoot(before, type, amount) == SubmitResult::Unavailable); // no game in the test
+        g_fixture.loot = {{type, 22 + amount}};
+        Bag after{};
+        assert(readBag(after) == nullptr);
+        assert(countAdded(before, after, type, amount) == amount);
+        assert(countAdded(before, after, type, amount - 1) == -1);
+    }
+}
+
+void checkMixedBag() {
+    g_fixture.loot = {{kJewelry[1], 3}, {kMarkedBills[0], 8}, {kWeed, 4}, {kMarkedBills[0], 5}};
+    Bag before{};
+    assert(readBag(before) == nullptr && before.quantities.size() == 3);
+    assert(before.quantities.at(kMarkedBills[0]) == 13 && before.targetItem() == kMarkedBills[0]);
+    inspect(nullptr);
+    assert(std::strcmp(g_status, "Equipped bag: 20 units of loot") == 0);
+
+    // Same bag, children reordered, bills merged and another item split.
+    g_fixture.loot = {{kWeed, 2}, {kMarkedBills[0], 23}, {kJewelry[1], 3}, {kWeed, 2}};
+    Bag after{};
+    assert(readBag(after) == nullptr);
+    const uint32_t type = before.targetItem();
+    assert(countAdded(before, after, type, 10) == 10);
+    assert(countAdded(before, after, type, 1000) == 10);
+    assert(countAdded(before, after, type, 1) == -1);
+    verifyAddition(before, type, 10);
+    assert(g_fixture.waits == 1 && !g_writesStopped);
+    assert(std::strcmp(g_status, "Added 10 units of loot to your equipped bag") == 0);
+    after.quantities[kWeed]++;
+    assert(countAdded(before, after, type, 10) == -1);
+    after.quantities.erase(kWeed);
+    assert(countAdded(before, after, type, 10) == -1);
+    after.quantities[kCocaine] = 4;
+    assert(countAdded(before, after, type, 10) == -1);
+    after = before;
+    --after.quantities[type];
+    assert(countAdded(before, after, type, 10) == -1);
+    after = before;
+    ++after.inventory;
+    assert(countAdded(before, after, type, 10) == -1);
+    after = before;
+    after.guid = id(123);
+    assert(countAdded(before, after, type, 10) == -1);
+}
+
 int main() {
     Bag jason{};
     assert(readBag(jason) == nullptr && jason.guid == id(12));
-    assert(g_fixture.requestedCharacterSlot == kJasonSlot && jason.quantities[0] == 22);
-    assert(submitLoot(jason, kLootItems[0], kMaxAddition) == SubmitResult::Unavailable);
-    assert(submitLoot(jason, kLootItems[0], 0) == SubmitResult::Refused);
-    assert(submitLoot(jason, kLootItems[0], kMaxAddition + 1) == SubmitResult::Refused);
-
-    Bag after = jason;
-    assert(countAdded(jason, after, 0, 1000) == 0);
-    after.quantities[0] += 10;
-    assert(countAdded(jason, after, 0, 10) == 10);
-    assert(countAdded(jason, after, 0, 1000) == 10);
-    assert(countAdded(jason, after, 0, 1) == -1);
-    ++after.quantities[1];
-    assert(countAdded(jason, after, 0, 10) == -1);
-    --after.quantities[1];
-    after.guid = id(123);
-    assert(countAdded(jason, after, 0, 10) == -1);
+    assert(g_fixture.requestedCharacterSlot == kJasonSlot && jason.quantities.at(kJewelry[0]) == 22);
+    assert(submitLoot(jason, kCocaine, 1) == SubmitResult::Refused);
+    assert(submitLoot(jason, kJewelry[0], 0) == SubmitResult::Refused);
+    assert(submitLoot(jason, kJewelry[0], kMaxAddition + 1) == SubmitResult::Refused);
 
     g_fixture.character = kLucia;
     Bag lucia{};
     assert(readBag(lucia) == nullptr && lucia.guid == id(22));
-    assert(g_fixture.requestedCharacterSlot == kLuciaSlot && lucia.quantities[0] == 22);
+    assert(g_fixture.requestedCharacterSlot == kLuciaSlot && lucia.quantities.at(kJewelry[0]) == 22);
 
     Bag rejected{};
     g_fixture.carried = 0;
@@ -150,14 +211,28 @@ int main() {
     g_fixture.wrongLootParent = true;
     assert(std::strcmp(readBag(rejected), "Unexpected stash bag contents") == 0);
     g_fixture.wrongLootParent = false;
-    g_fixture.lootType = 1;
-    assert(std::strcmp(readBag(rejected), "The bag contains an unsupported loot type") == 0);
+    for (const auto& bad : {Loot{0, 5}, Loot{UINT32_MAX, 5}, Loot{kWeed, 0}, Loot{kWeed, -1},
+                            Loot{kWeed, 1'000'001}, Loot{kWeed, 1, kBagSlot}, Loot{kWeed, 1, kLootSlot, 1},
+                            Loot{kWeed, 1, kLootSlot, 0, true}}) {
+        g_fixture.loot = {{kJewelry[0], 2}, bad};
+        assert(std::strcmp(readBag(rejected), "Unexpected stash bag contents") == 0);
+    }
+    g_fixture.loot.assign(65, {kCocaine, 5});
+    assert(std::strcmp(readBag(rejected), "Unexpected stash bag layout") == 0);
     g_fixture.version = 0;
     assert(std::strcmp(readBag(rejected), "Needs Xbox game build 1.0.2.1") == 0);
+    g_fixture.version = kGameBuild;
 
     KeroseneApiV1 api{};
     api.size = sizeof api;
     api.abi_major = KEROSENE_ADDON_ABI_MAJOR;
+    api.abi_minor = KEROSENE_ADDON_ABI_MINOR;
+    api.log = [](void*, int32_t, const char*) {};
+    api.notify = [](void*, const char*) {};
+    api.post_job = [](void*, const char*, KeroJobFn job, void* user) -> int32_t {
+        job(user);
+        return KEROSENE_OK;
+    };
     api.menu_create = [](void*, const char*) -> KeroMenu { return 1; };
     api.add_action = registerAction;
     api.add_info = [](void*, KeroMenu, const char*, const char*, KeroTextFn, void*) -> KeroItem { return 1; };
@@ -166,7 +241,16 @@ int main() {
         return KEROSENE_OK;
     };
     assert(kerosene_addon_init(&api) == KEROSENE_OK);
-    constexpr std::array<int32_t, 5> amounts{1, 10, 50, 100, 1000};
-    assert(g_registeredAmounts == amounts);
+    assert(g_registeredAmounts == kAmounts);
+    for (uint32_t character : {kJason, kLucia}) {
+        g_fixture.character = character;
+        for (auto type : kMarkedBills) checkSingleType(type);
+        for (auto type : kJewelry) checkSingleType(type);
+        for (auto type : kDrugs) checkSingleType(type);
+    }
+    checkMixedBag();
+    g_fixture.loot.clear();
+    onAdd(&g_addOptions[0]);
+    assert(!g_pending && !g_writesStopped && std::strcmp(g_status, "Collect loot in this bag first") == 0);
     std::puts("Stash bag inventory checks passed.");
 }
