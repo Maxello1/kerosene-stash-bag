@@ -9,10 +9,11 @@ namespace {
 constexpr int kInventory = -1073741821;
 // Kerosene 0.13.5 data/items.txt. These are fixtures, not a runtime whitelist.
 constexpr uint32_t kMarkedBills[] = {0x0E75D177, 0x20B875FC, 0x38AA25DF, 0x4D394EFD, 0xFAEF2A6A};
-constexpr uint32_t kJewelry[] = {0x961EDE90, 0xC7E59BAC, 0xF0C21B48};
+constexpr uint32_t kJewelry[] = {0x961EDE90, 0xC7E59BAC, 0xF0C21B48, 0x8F07F1C7};
 constexpr uint32_t kCocaine = 0xE60D02F5;
 constexpr uint32_t kWeed = 0xBEFB879F;
-constexpr uint32_t kDrugs[] = {kCocaine, kWeed, 0xC4068DE5, 0xD298FD10, 0x8F9D8CFA};
+constexpr uint32_t kDrugs[] = {kCocaine, kWeed, 0xC4068DE5, 0xD298FD10, 0x8F9D8CFA, 0x1447376B, 0xAFE9DBAA,
+                               0xB86E6A13, 0xB09043FB, 0x446B2FFD, 0xED5FEE9F, 0xF7E34C21, 0x2344AD8C, 0x849EFA14};
 constexpr std::array<int32_t, 5> kAmounts{1, 10, 50, 100, 1000};
 
 Guid id(uint32_t value) { return {{0, 0x80000000, value, 0x100}}; }
@@ -142,6 +143,8 @@ void checkSingleType(uint32_t type) {
     Bag before{};
     assert(readBag(before) == nullptr && before.targetItem() == type);
     assert(before.quantities.at(type) == 22);
+    onInspect(nullptr);
+    assert(!g_pending && std::strcmp(g_status, "Equipped bag: 22 units of loot") == 0);
     assert(countAdded(before, before, type, 1) == 0);
     for (const int32_t amount : kAmounts) {
         assert(submitLoot(before, type, amount) == SubmitResult::Unavailable); // no game in the test
@@ -150,6 +153,9 @@ void checkSingleType(uint32_t type) {
         assert(readBag(after) == nullptr);
         assert(countAdded(before, after, type, amount) == amount);
         assert(countAdded(before, after, type, amount - 1) == -1);
+        g_fixture.waits = 0;
+        verifyAddition(before, type, amount);
+        assert(g_fixture.waits == 1 && !g_writesStopped);
     }
 }
 
@@ -169,6 +175,7 @@ void checkMixedBag() {
     assert(countAdded(before, after, type, 10) == 10);
     assert(countAdded(before, after, type, 1000) == 10);
     assert(countAdded(before, after, type, 1) == -1);
+    g_fixture.waits = 0;
     verifyAddition(before, type, 10);
     assert(g_fixture.waits == 1 && !g_writesStopped);
     assert(std::strcmp(g_status, "Added 10 units of loot to your equipped bag") == 0);
@@ -223,6 +230,19 @@ int main() {
     assert(std::strcmp(readBag(rejected), "Needs Xbox game build 1.0.2.1") == 0);
     g_fixture.version = kGameBuild;
 
+    KeroseneAddonInfoV1 info{};
+    info.size = sizeof info;
+    assert(kerosene_addon_info(&info) == KEROSENE_OK);
+    assert(info.abi_major == 1 && info.abi_minor == 1);
+    assert(std::strcmp(info.id, "stash-bag") == 0 && std::strcmp(info.name, "Stash Bag") == 0);
+#ifdef KEROSENE_ADDON_MANIFEST
+    const auto& manifest = kerosene_addon_manifest;
+    assert(manifest.magic == KEROSENE_MANIFEST_MAGIC && manifest.size == sizeof manifest);
+    assert(manifest.abi_major == info.abi_major && manifest.abi_minor == info.abi_minor);
+    assert(std::strcmp(manifest.id, info.id) == 0 && std::strcmp(manifest.name, info.name) == 0);
+    assert(std::strcmp(manifest.version, info.version) == 0);
+#endif
+
     KeroseneApiV1 api{};
     api.size = sizeof api;
     api.abi_major = KEROSENE_ADDON_ABI_MAJOR;
@@ -240,6 +260,12 @@ int main() {
         assert(badge == KEROSENE_BADGE_EXP);
         return KEROSENE_OK;
     };
+    auto shorter = api;
+    shorter.size = offsetof(KeroseneApiV1, log);
+    assert(kerosene_addon_init(&shorter) == KEROSENE_UNSUPPORTED_ABI);
+    auto incompatible = api;
+    incompatible.abi_major++;
+    assert(kerosene_addon_init(&incompatible) == KEROSENE_UNSUPPORTED_ABI);
     assert(kerosene_addon_init(&api) == KEROSENE_OK);
     assert(g_registeredAmounts == kAmounts);
     for (uint32_t character : {kJason, kLucia}) {
@@ -252,5 +278,5 @@ int main() {
     g_fixture.loot.clear();
     onAdd(&g_addOptions[0]);
     assert(!g_pending && !g_writesStopped && std::strcmp(g_status, "Collect loot in this bag first") == 0);
-    std::puts("Stash bag inventory checks passed.");
+    std::printf("Stash Bag %s inventory and API %u.%u checks passed.\n", info.version, api.abi_major, api.abi_minor);
 }

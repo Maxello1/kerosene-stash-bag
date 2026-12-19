@@ -6,8 +6,11 @@
 #include <cstdio>
 #include <map>
 
+#define STASH_BAG_VERSION "0.2.1"
+
 namespace {
 
+constexpr uint32_t kMinApiMinor = 1;
 constexpr uint32_t kGameBuild = 0x6AF783D4;
 constexpr uint32_t kImageSize = 0x0B06D000;
 constexpr uint64_t kPlayerPed = 0x6471F11FF69D8A77;
@@ -357,20 +360,26 @@ void showStatus(void*, char* out, uint32_t capacity) { std::snprintf(out, capaci
 
 }  // namespace
 
+// Kerosene 0.13.5 can inspect this without loading the plugin. All calls still fit API 1.1.
+#ifdef KEROSENE_ADDON_MANIFEST
+KEROSENE_ADDON_MANIFEST("stash-bag", "Stash Bag", STASH_BAG_VERSION, kMinApiMinor);
+#endif
+
 extern "C" {
 
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* out) {
     if (!out || out->size < sizeof *out) return KEROSENE_BAD_ARG;
     out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
-    out->abi_minor = 1;
+    out->abi_minor = kMinApiMinor;
     std::snprintf(out->id, sizeof out->id, "stash-bag");
     std::snprintf(out->name, sizeof out->name, "Stash Bag");
-    std::snprintf(out->version, sizeof out->version, "0.2.0");
+    std::snprintf(out->version, sizeof out->version, "%s", STASH_BAG_VERSION);
     return KEROSENE_OK;
 }
 
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* api) {
-    if (!api || api->abi_major != KEROSENE_ADDON_ABI_MAJOR || !KEROSENE_API_HAS(api, log)) {
+    if (!api || !KEROSENE_API_HAS(api, log) || api->abi_major != KEROSENE_ADDON_ABI_MAJOR
+        || api->abi_minor < kMinApiMinor) {
         return KEROSENE_UNSUPPORTED_ABI;
     }
     g_api = api;
